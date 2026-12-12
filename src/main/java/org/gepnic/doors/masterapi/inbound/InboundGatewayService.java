@@ -49,10 +49,12 @@ public class InboundGatewayService {
             (url.getHost().equalsIgnoreCase("localhost")||url.getHost().equals("127.0.0.1")||url.getHost().equals("::1")||url.getHost().equals("0:0:0:0:0:0:0:1"));
         if((!"https".equalsIgnoreCase(url.getScheme())&&!loopbackHttp) || url.getUserInfo()!=null || url.getQuery()!=null || url.getFragment()!=null)
             throw new ResponseStatusException(HttpStatus.SERVICE_UNAVAILABLE,"WRITE_AGENT_REQUIRES_HTTPS");
-        String transitSecret=configuredValue(properties.getAgentSecrets(),route.agent()).orElse(properties.getTransitSecret());
+        String transitSecret=properties.resolveTransitSecret(route.agent());
         byte[] body=InboundProtocol.JSON.writeValueAsBytes(definition==null?s:new JsonWriteDefinition.Transit(s,definition,registry.agentRouting(route)?WriteAgentControl.databaseTarget(agent,transitSecret):null,registry.maxVersions(route)));
         String mac=InboundProtocol.mac(transitSecret,body);
         if(!slots.tryAcquire())throw new ResponseStatusException(HttpStatus.TOO_MANY_REQUESTS,"WRITE_BUSY");
+        try {registry.pinRequest(route,s.requestId());}
+        catch(RuntimeException e){slots.release();throw e;}
         int status=504;String outcome="WRITE_RESULT_UNKNOWN";
         int agentStatus=-1;String contentType="not received";String stage="connecting to Agent";
         try {

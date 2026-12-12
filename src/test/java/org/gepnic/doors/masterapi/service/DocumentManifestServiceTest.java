@@ -273,6 +273,32 @@ class DocumentManifestServiceTest {
     }
 
     @Test
+    void financialBidderUsesExplicitPacketType() {
+        when(clientRepository.findByApiKey("api-key")).thenReturn(Optional.of(client("sdk-client")));
+        when(registrationRepository.findByServiceNameIgnoreCase("AOC_DOCUMENTS"))
+                .thenReturn(Optional.of(registration));
+        var payload = Map.of("TENDER", List.of(Map.of(
+                "TENDER_ID", "2026_DTE_850164_3",
+
+                "Bid_Info", List.of(Map.of(
+                        "BID_ID", 2614231, "PACKET_TYPE", "Finance",
+                        "DOC_INFO", List.of(Map.of(
+                                "t_DOC_TYPE", "BIDPCK", "t_DOC_CODE", "BIDPCK17794434",
+                                "t_DOC_NAME", "catalogue.pdf")))))));
+        when(reportViewerService.executeDocumentReport(any())).thenReturn(new ReportResult(
+                List.of(Map.of("type", "json", "value", payload)), List.of(), Map.of(),
+                Map.of("agent-1", 200), ReportPagination.disabled(1)));
+        when(documentServiceClient.buildDownloadUri(any(), anyString(), anyString(), anyString(), anyString()))
+                .thenCallRealMethod();
+
+        var result = service.discover("AOC_DOCUMENTS", "AOC_BY_TENDERID", "api-key", Map.of());
+        @SuppressWarnings("unchecked")
+        var documents = (List<Map<String, Object>>) result.get("documents");
+        assertThat(documents).singleElement().satisfies(document ->
+                assertThat(document).containsEntry("packetType", "Finance"));
+    }
+
+    @Test
     void singleCoverPacketComesFromMatchingBidOpeningStatus() {
         when(clientRepository.findByApiKey("api-key")).thenReturn(Optional.of(client("sdk-client")));
         when(registrationRepository.findByServiceNameIgnoreCase("AOC_DOCUMENTS"))

@@ -94,6 +94,14 @@ public class CurlDocumentDownloader implements DocumentDownloader {
             String error = Files.readString(errorFile, StandardCharsets.UTF_8).trim();
             int status = httpStatus(metadata);
             long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
+            if (status == 406 && "Document not available.".equalsIgnoreCase(safeBody(bodyFile))) {
+                log.warn("[{}] NICGEP-DOCS-UNAVAILABLE correlationId={} service={} upstreamHttpStatus=406",
+                        traceId, correlationId, registration.getServiceName());
+                throw new org.gepnic.doors.masterapi.exception.DoorsApiException(
+                        org.springframework.http.HttpStatus.NOT_ACCEPTABLE,
+                        "DOCUMENT_NOT_AVAILABLE", "document-not-available", "Document not available",
+                        "Document not available", false, java.util.Map.of("upstreamStatus", 406));
+            }
             if (process.exitValue() != 0) {
                 log.error("[{}] NICGEP-DOCS-FAILED correlationId={} service={} agent={} uri={} "
                                 + "curlExitCode={} upstreamHttpStatus={} durationMs={} stderr={} responseBody={}",

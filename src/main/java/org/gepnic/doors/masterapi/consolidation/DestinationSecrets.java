@@ -1,0 +1,7 @@
+package org.gepnic.doors.masterapi.consolidation;
+import javax.crypto.*;import javax.crypto.spec.*;import java.util.*;import java.security.*;import java.nio.charset.StandardCharsets;
+final class DestinationSecrets {
+ static String encrypt(String value,String configured){if(value==null||value.isEmpty())return "";try{byte[] nonce=new byte[12];new SecureRandom().nextBytes(nonce);var cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.ENCRYPT_MODE,key(configured),new GCMParameterSpec(128,nonce));return Base64.getEncoder().encodeToString(nonce)+":"+Base64.getEncoder().encodeToString(cipher.doFinal(value.getBytes(StandardCharsets.UTF_8)));}catch(Exception e){throw new IllegalStateException("Configure the Dashboard credential encryption key before storing passwords",e);}}
+ static String decrypt(String value,String configured){if(value==null||value.isEmpty())return "";try{var parts=value.split(":",2);var cipher=Cipher.getInstance("AES/GCM/NoPadding");cipher.init(Cipher.DECRYPT_MODE,key(configured),new GCMParameterSpec(128,Base64.getDecoder().decode(parts[0])));return new String(cipher.doFinal(Base64.getDecoder().decode(parts[1])),StandardCharsets.UTF_8);}catch(Exception e){throw new IllegalStateException("Dashboard credentials could not be decrypted; check the configured credential key",e);}}
+ private static SecretKeySpec key(String value){byte[] bytes=Base64.getDecoder().decode(Objects.requireNonNull(value));if(bytes.length!=32)throw new IllegalArgumentException("32-byte key required");return new SecretKeySpec(bytes,"AES");}
+}

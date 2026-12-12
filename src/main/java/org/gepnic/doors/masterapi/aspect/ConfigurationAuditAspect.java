@@ -13,6 +13,9 @@ import org.gepnic.doors.masterapi.exception.DoorsApiException;
 import org.gepnic.doors.masterapi.service.ConfigurationAuditService;
 import org.springframework.http.ResponseEntity;
 import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.jdbc.datasource.DataSourceUtils;
+import java.sql.Connection;
+import java.sql.Savepoint;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -80,8 +83,16 @@ public class ConfigurationAuditAspect {
 
     private Object snapshot(EntityRef entity) {
         if (entity == null || entity.sql() == null || entity.id() == null) return null;
-        if ("API_CLIENT".equals(entity.type())) return apiClientSnapshot(entity.id());
+        Connection connection = null;
+        Savepoint checkpoint = null;
         try {
+            // Use the current transaction so the after-image includes uncommitted changes.
+            // A failed observational query must not poison that transaction in PostgreSQL.
+            connection = DataSourceUtils.getConnection(Objects.requireNonNull(db.getDataSource()));
+            if (!connection.getAutoCommit()) checkpoint = connection.setSavepoint();
+            if ("API_CLIENT".equals(entity.type())) return apiClientSnapshot(entity.id());
+            Object key = Set.of("QUERY", "USER").contains(entity.type())
+                    ? Long.valueOf(entity.id()) : entity.id();
             return db.query(entity.sql(), rs -> {
                 if (!rs.next()) return null;
                 String value = rs.getString(1);
@@ -93,44 +104,45 @@ public class ConfigurationAuditAspect {
                             entity.type(), entity.id());
                     return Map.of("snapshot", "UNAVAILABLE");
                 }
-            }, entity.id());
+            }, key);
         } catch (Exception ex) {
-            log.warn("Unable to take configuration audit snapshot type={} id={}", entity.type(), entity.id());
-            return null;
+            if (checkpoint != null) {
+                try {
+                    connection.rollback(checkpoint);
+                } catch (Exception rollbackFailure) {
+                    // Do not continue a mutation if transaction recovery failed.
+                    throw new IllegalStateException("Configuration audit snapshot recovery failed", rollbackFailure);
+                }
+            }
+            log.warn("Unable to take configuration audit snapshot type={} id={}", entity.type(), entity.id(), ex);
+            return Map.of("snapshot", "UNAVAILABLE");
+        } finally {
+            if (checkpoint != null) {
+                try { connection.releaseSavepoint(checkpoint); }
+                catch (Exception releaseFailure) { log.warn("Unable to release audit snapshot savepoint", releaseFailure); }
+            }
+            if (connection != null) DataSourceUtils.releaseConnection(connection, db.getDataSource());
         }
     }
 
     private Object apiClientSnapshot(String id) {
-        try {
-            long clientId = Long.parseLong(id);
-            Map<String,Object> value = new LinkedHashMap<>(db.queryForMap("""
-                    SELECT client_id AS "clientId", client_name AS "clientName",
-                           allowed_ips AS "allowedIps", is_active AS "isActive",
-                           is_encryption_enabled AS "encryptionEnabled",
-                           client_public_key AS "clientPublicKey"
-                    FROM external_api_clients WHERE client_id=?
-                    """, clientId));
-            try {
-                value.put("authorizedAgents", db.queryForList(
-                        "SELECT agent_id FROM user_authorized_agents WHERE user_name=? ORDER BY agent_id",
-                        String.class, value.get("clientName")));
-            } catch (Exception optionalAgentsUnavailable) {
-                value.put("authorizedAgents", List.of());
-            }
-            try {
-                value.put("queryMappings", db.queryForList("""
-                        SELECT query_id AS "queryId", response_filter_column AS "filterColumn",
-                               response_filter_value AS "filterValue"
-                        FROM external_client_query_map WHERE client_id=? ORDER BY query_id
-                        """, clientId));
-            } catch (Exception optionalMappingsUnavailable) {
-                value.put("queryMappings", List.of());
-            }
-            return value;
-        } catch (Exception ex) {
-            log.warn("Unable to take API-client configuration snapshot id={}: {}", id, ex.getMessage());
-            return null;
-        }
+        long clientId = Long.parseLong(id);
+        Map<String,Object> value = new LinkedHashMap<>(db.queryForMap("""
+                SELECT client_id AS "clientId", client_name AS "clientName",
+                       allowed_ips AS "allowedIps", is_active AS "isActive",
+                       is_encryption_enabled AS "encryptionEnabled",
+                       client_public_key AS "clientPublicKey"
+                FROM external_api_clients WHERE client_id=?
+                """, clientId));
+        value.put("authorizedAgents", db.queryForList(
+                "SELECT agent_id FROM user_authorized_agents WHERE user_name=? ORDER BY agent_id",
+                String.class, value.get("clientName")));
+        value.put("queryMappings", db.queryForList("""
+                SELECT query_id AS "queryId", response_filter_column AS "filterColumn",
+                       response_filter_value AS "filterValue"
+                FROM external_client_query_map WHERE client_id=? ORDER BY query_id
+                """, clientId));
+        return value;
     }
 
     private EntityRef entity(String uri, Map<String,Object> body) {

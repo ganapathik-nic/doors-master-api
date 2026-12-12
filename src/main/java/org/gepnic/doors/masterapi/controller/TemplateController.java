@@ -225,16 +225,19 @@ public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getMySubmissions(@
             String editedSql = (String) payload.get("sqlText");
             if (!java.util.Set.of("PENDING", "APPROVED", "REJECTED", "DISABLED").contains(String.valueOf(newStatus)))
                 throw new IllegalArgumentException("Unsupported template status");
-            if ("APPROVED".equals(newStatus) && !"APPROVED".equals(template.getStatus())) {
-                boolean reEnabling = "DISABLED".equals(template.getStatus());
-                if (!reEnabling && !"PENDING".equals(template.getStatus()))
-                    throw new IllegalStateException("Only pending or previously disabled templates can be approved");
-                if (!reEnabling) {
-                    if (authentication.getName().equalsIgnoreCase(template.getProposerId()))
-                        throw new SecurityException("A different reviewer must approve the proposal");
-                    if (editedSql != null && !editedSql.equals(template.getSqlText()))
-                        throw new SecurityException("Submit SQL changes for review before approval");
-                }
+            // A disabled status is not proof of prior independent approval.
+            if ("DISABLED".equals(newStatus)
+                    && !java.util.Set.of("APPROVED", "DISABLED").contains(String.valueOf(template.getStatus())))
+                throw new SecurityException("Only an approved query can be disabled; pending queries must be reviewed or rejected");
+            if ("APPROVED".equals(newStatus)) {
+                if (!java.util.Set.of("PENDING", "APPROVED", "DISABLED").contains(String.valueOf(template.getStatus())))
+                    throw new SecurityException("Return this query to pending review before approval");
+                if (authentication == null || !authentication.isAuthenticated()
+                        || template.getProposerId() == null || template.getProposerId().isBlank()
+                        || authentication.getName().equalsIgnoreCase(template.getProposerId()))
+                    throw new SecurityException("A different reviewer must approve or re-enable the proposal");
+                if (editedSql != null && !editedSql.equals(template.getSqlText()))
+                    throw new SecurityException("Submit SQL changes for review before approval");
                 template.setApproverId(authentication.getName());
             }
             if ("REJECTED".equals(newStatus)) {
@@ -289,6 +292,11 @@ public ResponseEntity<ApiResponse<List<Map<String, Object>>>> getMySubmissions(@
                 return ResponseEntity.status(403).body(ApiResponse.error("Security Violation", 403));
             }
 
+            if ("PENDING".equals(newStatus)) {
+                template.setApproverId(null);
+                template.setLastTestedAgent(null);
+                template.setLastTestResult(null);
+            }
             template.setSqlText(editedSql != null ? editedSql : template.getSqlText());
             template.setParameters(org.gepnic.doors.masterapi.util.SqlInputParameterExtractor.extract(template.getSqlText()));
             template.setStatus(newStatus);

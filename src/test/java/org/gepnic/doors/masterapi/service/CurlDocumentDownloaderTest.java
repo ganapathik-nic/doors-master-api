@@ -89,4 +89,31 @@ class CurlDocumentDownloaderTest {
 
         assertThat(command).isEmpty();
     }
+
+    @Test
+    void upstreamUnavailableReturnsClearProblemWithTrace() throws Exception {
+        var server = com.sun.net.httpserver.HttpServer.create(new java.net.InetSocketAddress("127.0.0.1", 0), 0);
+        server.createContext("/document", exchange -> {
+            byte[] body = "Document not available.".getBytes(StandardCharsets.UTF_8);
+            exchange.sendResponseHeaders(406, body.length);
+            try (var output = exchange.getResponseBody()) { output.write(body); }
+        });
+        server.start();
+        try {
+            var downloader = new CurlDocumentDownloader("curl", "test", "101", false);
+            var registration = new DocumentServiceRegistration();
+            var error = org.junit.jupiter.api.Assertions.assertThrows(
+                    org.gepnic.doors.masterapi.exception.DoorsApiException.class,
+                    () -> downloader.download(URI.create("http://127.0.0.1:" + server.getAddress().getPort()
+                            + "/document"), registration));
+            var request = new org.springframework.mock.web.MockHttpServletRequest();
+            request.setAttribute("X-DOORS-TRACE", "DOORS-TRC-TEST");
+            var response = new org.gepnic.doors.masterapi.exception.GlobalExceptionHandler()
+                    .handleDoorsApi(error, request);
+            assertThat(response.getStatusCode().value()).isEqualTo(406);
+            assertThat(response.getBody().getDetail()).isEqualTo("Document not available");
+            assertThat(response.getBody().getProperties()).containsEntry("code", "DOCUMENT_NOT_AVAILABLE")
+                    .containsEntry("traceId", "DOORS-TRC-TEST").containsEntry("upstreamStatus", 406);
+        } finally { server.stop(0); }
+    }
 }

@@ -130,9 +130,6 @@ public class WriteGovernanceService {
   approved(locked(d.contractId()));
   if(d.instanceId()==null||!d.instanceId().matches("[A-Za-z0-9_-]{1,80}")||d.agentId()==null)throw new IllegalArgumentException("Select an instance and Agent");
   db.queryForList("SELECT pg_advisory_xact_lock(hashtextextended(?,0))","inbound-route:"+d.instanceId());
-  Integer conflicts=db.queryForObject("SELECT count(*) FROM write_deployments WHERE instance_id=? AND agent_id<>?",Integer.class,d.instanceId(),d.agentId());
-  Integer oldConflicts=db.queryForObject("SELECT count(*) FROM inbound_write_routes WHERE instance_id=? AND agent_id<>?",Integer.class,d.instanceId(),d.agentId());
-  if(conflicts>0||oldConflicts>0)throw new IllegalArgumentException("Instance already bound to another Agent");
   if(db.queryForObject("SELECT count(*) FROM agents WHERE agent_id=? AND is_active=true",Integer.class,d.agentId())!=1)throw new IllegalArgumentException("Active Agent required");
   Long id=db.queryForObject("INSERT INTO write_deployments(contract_id,instance_id,agent_id,created_by) VALUES(?,?,?,?) RETURNING id",Long.class,d.contractId(),d.instanceId(),d.agentId(),actor);
   event(d.contractId(),actor,"DESTINATION_REGISTERED",d.instanceId());return id;

@@ -171,8 +171,13 @@ public class DocumentDownloadGatewayController {
             documentAuditService.record(correlationId, client.getClientName(), serviceName,
                     registration.getManifestQueryName(), registration.getAgentId(),
                     registration.getDocumentDownloadPolicyCode(), clientIp, request, startedAt,
-                    "FAILED", 502, null, null, integer(request.get("queryResponseCode")), upstreamStatus(error),
-                    "DOCUMENT_FETCH_FAILED", error.getMessage(), traceId, null,
+                    error instanceof org.gepnic.doors.masterapi.exception.DoorsApiException api
+                            && "DOCUMENT_NOT_AVAILABLE".equals(api.getCode()) ? "UNAVAILABLE" : "FAILED",
+                    error instanceof org.gepnic.doors.masterapi.exception.DoorsApiException api
+                            ? api.getStatus().value() : 502,
+                    null, null, integer(request.get("queryResponseCode")), upstreamStatus(error),
+                    error instanceof org.gepnic.doors.masterapi.exception.DoorsApiException api
+                            ? api.getCode() : "DOCUMENT_FETCH_FAILED", error.getMessage(), traceId, null,
                     servletRequest.getRequestURL().toString(), upstreamEndpoint);
             throw error;
         }
@@ -256,6 +261,10 @@ public class DocumentDownloadGatewayController {
     }
 
     private static Integer upstreamStatus(RuntimeException error) {
+        if (error instanceof org.gepnic.doors.masterapi.exception.DoorsApiException api
+                && api.getExtensions().get("upstreamStatus") instanceof Number status) {
+            return status.intValue();
+        }
         if (error.getMessage() == null) return null;
         java.util.regex.Matcher matcher = java.util.regex.Pattern
                 .compile("(?:HTTP|status)[ =:]+(\\d{3})", java.util.regex.Pattern.CASE_INSENSITIVE)

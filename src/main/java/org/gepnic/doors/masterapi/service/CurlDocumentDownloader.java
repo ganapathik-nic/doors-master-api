@@ -25,6 +25,7 @@ import java.util.concurrent.TimeUnit;
 public class CurlDocumentDownloader implements DocumentDownloader {
 
     private static final String WRITE_OUT = "%{http_code}\\n%{content_type}";
+    private final AgentExecutionService agentExecutionService;
     private final String executable;
     private final String authorizationSecret;
     private final String authorizationClientId;
@@ -34,7 +35,9 @@ public class CurlDocumentDownloader implements DocumentDownloader {
             @Value("${doors.documents.curl-executable:curl}") String executable,
             @Value("${doors.documents.authorization-secret:SecretKeyForReports}") String authorizationSecret,
             @Value("${doors.documents.authorization-client-id:101}") String authorizationClientId,
-            @Value("${doors.documents.ssl-no-revoke:true}") boolean sslNoRevoke) {
+            @Value("${doors.documents.ssl-no-revoke:true}") boolean sslNoRevoke,
+            AgentExecutionService agentExecutionService) {
+        this.agentExecutionService = agentExecutionService;
         this.executable = executable;
         this.authorizationSecret = authorizationSecret;
         this.authorizationClientId = authorizationClientId;
@@ -43,6 +46,16 @@ public class CurlDocumentDownloader implements DocumentDownloader {
 
     @Override
     public DownloadResponse download(URI uri, DocumentServiceRegistration registration) {
+        String apiKey = null;
+        try {
+            apiKey = agentExecutionService.lookupDocumentApiKey(registration.getAgentId());
+        } catch (IllegalStateException exception) {
+            log.warn("NICGEP-DOCS-OPTIONAL-KEY-UNAVAILABLE agent={} service={}; continuing without Api-Key",
+                    registration.getAgentId(), registration.getServiceName());
+        }
+        String headers = String.join("\n", "SecureKey: " + buildSecureKey(uri),
+                "Client-Id: " + authorizationClientId, "App-Id: DOORS")
+                + (apiKey == null ? "" : "\nApi-Key: " + apiKey) + "\n";
         Path bodyFile = null;
         Path metadataFile = null;
         Path errorFile = null;
@@ -54,13 +67,12 @@ public class CurlDocumentDownloader implements DocumentDownloader {
             int connectTimeoutSeconds = seconds(registration.getConnectTimeoutMs(), 10_000);
             int readTimeoutSeconds = seconds(registration.getReadTimeoutMs(), 120_000);
             List<String> command = new ArrayList<>(List.of(
-                    executable,
+                    executable, "-q",
                     "--silent",
                     "--show-error",
-                    "--location",
                     "--fail-with-body",
                     "--user-agent", "curl/8.0.0",
-                    "--header", "Authorization: " + buildAuthorization(uri),
+                    "--header", "@-",
                     "--connect-timeout", Integer.toString(connectTimeoutSeconds),
                     "--max-time", Integer.toString(readTimeoutSeconds),
                     "--output", bodyFile.toString(),
@@ -81,6 +93,12 @@ public class CurlDocumentDownloader implements DocumentDownloader {
                     .redirectOutput(metadataFile.toFile())
                     .redirectError(errorFile.toFile())
                     .start();
+            try (var input = process.getOutputStream()) {
+                input.write(headers.getBytes(StandardCharsets.UTF_8));
+            } catch (IOException exception) {
+                process.destroyForcibly();
+                throw exception;
+            }
             boolean finished = process.waitFor(readTimeoutSeconds + 5L, TimeUnit.SECONDS);
             if (!finished) {
                 process.destroyForcibly();
@@ -91,7 +109,6 @@ public class CurlDocumentDownloader implements DocumentDownloader {
             }
 
             String metadata = Files.readString(metadataFile, StandardCharsets.UTF_8).trim();
-            String error = Files.readString(errorFile, StandardCharsets.UTF_8).trim();
             int status = httpStatus(metadata);
             long durationMs = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - startedAt);
             if (status == 406 && "Document not available.".equalsIgnoreCase(safeBody(bodyFile))) {
@@ -104,20 +121,19 @@ public class CurlDocumentDownloader implements DocumentDownloader {
             }
             if (process.exitValue() != 0) {
                 log.error("[{}] NICGEP-DOCS-FAILED correlationId={} service={} agent={} uri={} "
-                                + "curlExitCode={} upstreamHttpStatus={} durationMs={} stderr={} responseBody={}",
+                                + "curlExitCode={} upstreamHttpStatus={} durationMs={}",
                         traceId, correlationId, registration.getServiceName(), registration.getAgentId(),
-                        uri.toASCIIString(), process.exitValue(), status, durationMs,
-                        safeError(error), safeBody(bodyFile));
+                        uri.toASCIIString(), process.exitValue(), status, durationMs);
                 throw new IllegalStateException("curl document download failed (exit "
-                        + process.exitValue() + ", HTTP " + status + "): " + safeError(error));
+                        + process.exitValue() + ", HTTP " + status + ")");
             }
 
             String[] values = metadata.split("\\R", 2);
             if (status < 200 || status >= 300) {
                 log.error("[{}] NICGEP-DOCS-FAILED correlationId={} service={} agent={} uri={} "
-                                + "upstreamHttpStatus={} durationMs={} responseBody={}",
+                                + "upstreamHttpStatus={} durationMs={}",
                         traceId, correlationId, registration.getServiceName(), registration.getAgentId(),
-                        uri.toASCIIString(), status, durationMs, safeBody(bodyFile));
+                        uri.toASCIIString(), status, durationMs);
                 throw new IllegalStateException("Document service returned HTTP " + status);
             }
             MediaType contentType = values.length < 2 || values[1].isBlank()
@@ -174,7 +190,7 @@ public class CurlDocumentDownloader implements DocumentDownloader {
         return Math.max(1, (int) Math.ceil((milliseconds == null ? fallback : milliseconds) / 1000.0));
     }
 
-    String buildAuthorization(URI uri) {
+    String buildSecureKey(URI uri) {
         String downloadId = queryValue(uri, "downloadId");
         String docCode = queryValue(uri, "docCode");
         String fileName = queryValue(uri, "fileName");
@@ -184,7 +200,7 @@ public class CurlDocumentDownloader implements DocumentDownloader {
         try {
             byte[] digest = MessageDigest.getInstance("SHA-512")
                     .digest(value.getBytes(StandardCharsets.UTF_8));
-            return java.util.HexFormat.of().formatHex(digest) + "#" + authorizationClientId;
+            return java.util.HexFormat.of().formatHex(digest);
         } catch (NoSuchAlgorithmException e) {
             throw new IllegalStateException("SHA-512 is unavailable", e);
         }
@@ -192,11 +208,6 @@ public class CurlDocumentDownloader implements DocumentDownloader {
 
     private static String queryValue(URI uri, String name) {
         return UriQuery.parse(uri.getRawQuery()).value(name);
-    }
-
-    private static String safeError(String error) {
-        if (error == null || error.isBlank()) return "no error details returned";
-        return error.length() <= 1000 ? error : error.substring(0, 1000);
     }
 
     private static String safeBody(Path bodyFile) {

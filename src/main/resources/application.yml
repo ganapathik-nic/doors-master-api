@@ -64,7 +64,7 @@ doors:
     # Windows curl only: VPN downloads can bypass unreachable certificate revocation servers.
     # Certificate chain and hostname validation still follow the service's verifyTls setting.
     ssl-no-revoke: ${DOORS_DOCUMENT_SSL_NO_REVOKE:true}
-    # nicgep_docs_webservice expects SHA-512(downloadId|docCode|fileName|packetType|secret)#clientId.
+    # nicgep_docs_webservice expects SecureKey = SHA-512(downloadId|docCode|fileName|packetType|secret) and a separate Client-Id header.
     authorization-secret: ${DOORS_DOCUMENT_AUTH_SECRET:SecretKeyForReports}
     authorization-client-id: ${DOORS_DOCUMENT_AUTH_CLIENT_ID:101}
   # Canonical hostname-to-plane assignments. PlaneRoutingFilter uses these

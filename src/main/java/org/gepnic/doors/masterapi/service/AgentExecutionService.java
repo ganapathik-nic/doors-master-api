@@ -215,10 +215,6 @@ public class AgentExecutionService {
             String agentId,
             org.gepnic.doors.masterapi.model.DocumentDownloadPolicy policy,
             Map<String, Object> params) {
-        Agent agent = agentRepository.findById(agentId.trim())
-                .filter(value -> Boolean.TRUE.equals(value.getIsActive()))
-                .orElseThrow(() -> new NoSuchElementException("Active Agent not found: " + agentId));
-        String endpoint = agentEndpoint(agent, "/v1/agent/query/document-eligibility");
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("executionMode", policy.getExecutionMode());
         payload.put("functionName", policy.getFunctionName());
@@ -229,6 +225,35 @@ public class AgentExecutionService {
         payload.put("decisionColumn", policy.getDecisionColumn());
         payload.put("allowedValue", policy.getAllowedValue());
         payload.put("params", params);
+        return executeDocumentQuery(agentId, payload);
+    }
+
+    String lookupDocumentApiKey(String agentId) {
+        // A scalar subquery yields null for no matching row and rejects ambiguous configuration.
+        Map<String, Object> payload = new LinkedHashMap<>();
+        payload.put("executionMode", "QUERY");
+        payload.put("eligibilitySql", """
+                SELECT (SELECT apikey FROM gep_doc_download_service_configuration
+                WHERE isactive = true AND apikeyreuired = true AND applicationpath = 'DOORS') AS apikey
+                """);
+        var response = executeDocumentQuery(agentId, payload);
+        if (!Boolean.TRUE.equals(response.get("success")) || !"ALLOW".equals(response.get("decision"))
+                || !(response.get("result") instanceof Map<?, ?> row) || !row.containsKey("apikey")) {
+            throw new IllegalStateException("Unable to read the mapped GePNIC document service configuration");
+        }
+        Object value = row.get("apikey");
+        if (value == null || value instanceof String key && key.isBlank()) return null;
+        if (!(value instanceof String key) || key.chars().anyMatch(Character::isISOControl)) {
+            throw new IllegalStateException("Invalid API key in GePNIC document service configuration");
+        }
+        return key;
+    }
+
+    private Map<String, Object> executeDocumentQuery(String agentId, Map<String, Object> payload) {
+        Agent agent = agentRepository.findById(agentId.trim())
+                .filter(value -> Boolean.TRUE.equals(value.getIsActive()))
+                .orElseThrow(() -> new NoSuchElementException("Active Agent not found: " + agentId));
+        String endpoint = agentEndpoint(agent, "/v1/agent/query/document-eligibility");
         payload.put("dbHost", agent.getTargetDbHost());
         payload.put("dbPort", agent.getTargetDbPort());
         payload.put("dbName", agent.getTargetDbName());
@@ -241,7 +266,7 @@ public class AgentExecutionService {
             if (response == null) throw new IllegalStateException("Agent returned an empty eligibility response");
             return response;
         } catch (Exception exception) {
-            throw new IllegalStateException("Unable to evaluate document eligibility through Agent " + agentId, exception);
+            throw new IllegalStateException("Unable to execute document query through Agent " + agentId);
         }
     }
 

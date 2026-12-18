@@ -150,7 +150,10 @@ public class DocumentDownloadOrchestrationService {
 
     private String safeFileName(String value) {
         String file = required(value, "fileName");
-        if (!file.equals(java.nio.file.Path.of(file).getFileName().toString()) || file.contains("..")) {
+        if (file.equals(".") || file.equals("..")
+                || file.indexOf('/') >= 0 || file.indexOf('\\') >= 0 || file.indexOf(':') >= 0
+                || file.chars().anyMatch(Character::isISOControl)
+                || !file.equals(java.nio.file.Path.of(file).getFileName().toString())) {
             throw new IllegalArgumentException("Invalid document filename");
         }
         return file;

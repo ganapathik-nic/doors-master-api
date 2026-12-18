@@ -438,7 +438,10 @@ public class DocumentManifestService {
     }
 
     private String safeDownloadFileName(String value) {
-        if (!value.equals(java.nio.file.Path.of(value).getFileName().toString()) || value.contains("..")) {
+        if (value.equals(".") || value.equals("..")
+                || value.indexOf('/') >= 0 || value.indexOf('\\') >= 0 || value.indexOf(':') >= 0
+                || value.chars().anyMatch(Character::isISOControl)
+                || !value.equals(java.nio.file.Path.of(value).getFileName().toString())) {
             throw new IllegalArgumentException("Invalid document filename");
         }
         return value;

@@ -23,6 +23,11 @@ class CurlDocumentDownloaderTest {
         var captured = new java.util.concurrent.atomic.AtomicReference<com.sun.net.httpserver.Headers>();
         server.createContext("/document", exchange -> {
             captured.set(exchange.getRequestHeaders());
+            if (!exchange.getRequestURI().getRawQuery().contains("fileName=5.EPaymentintegrityPactetc..pdf")) {
+                exchange.sendResponseHeaders(400, -1);
+                exchange.close();
+                return;
+            }
             exchange.sendResponseHeaders(200, 1);
             try (var output = exchange.getResponseBody()) { output.write(1); }
         });
@@ -31,7 +36,7 @@ class CurlDocumentDownloaderTest {
             var registration = new DocumentServiceRegistration();
             registration.setAgentId("mapped-agent");
             var downloader = new CurlDocumentDownloader("curl", "test", "101", false, agentExecution);
-            var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/document?downloadId=42");
+            var uri = URI.create("http://127.0.0.1:" + server.getAddress().getPort() + "/document?downloadId=42&fileName=5.EPaymentintegrityPactetc..pdf");
             org.mockito.Mockito.when(agentExecution.lookupDocumentApiKey("mapped-agent"))
                     .thenReturn("fixture-key=", (String) null)
                     .thenThrow(new IllegalStateException("Configuration lookup failed"));
